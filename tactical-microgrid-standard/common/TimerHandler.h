@@ -17,7 +17,8 @@
 #include <iostream>
 
 using Sec = std::chrono::duration<double>;
-using Clock = std::chrono::system_clock;
+// Monotonic: the ages of heartbeats measured with it do not change when the time of day is set
+using Clock = std::chrono::steady_clock;
 using TimePoint = std::chrono::time_point<Clock>;
 using TimerId = long;
 using TimerKey = std::string;

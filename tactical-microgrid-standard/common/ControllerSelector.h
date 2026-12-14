@@ -150,6 +150,13 @@ private:
   bool select_controller();
   void send_controller_state();
 
+  /**
+   * Whether a controller whose last heartbeat came at last_hb (TimePoint::min() when none has come
+   * yet) is available at now: heard within heartbeat_deadline. age is set to the time since its
+   * last heartbeat when there has been one.
+   */
+  static bool available(TimePoint last_hb, TimePoint now, Sec& age);
+
   tms::Identity selected_;
   std::map<tms::Identity, TimePoint> all_controllers_;
 
