@@ -68,13 +68,30 @@ void ControllerSelector::got_device_info(const tms::DeviceInfo& di)
 {
   Guard g(lock_);
   // We don't know from the heartbeat what's a controller, so we have to
-  // insert entries for all_controllers_ here.
-  // TODO: Are these supposed to be removed somehow?
+  // insert entries for all_controllers_ here. They are removed only by forget().
   if (di.role() == tms::DeviceRole::ROLE_MICROGRID_CONTROLLER &&
       !all_controllers_.count(di.deviceId())) {
     all_controllers_[di.deviceId()] = TimePoint::min();
     prioritized_controllers_.insert(PrioritizedController(di));
   }
+}
+
+bool ControllerSelector::forget(const tms::Identity& id)
+{
+  Guard g(lock_);
+  if (id == selected_ || all_controllers_.erase(id) == 0) {
+    return false;
+  }
+  for (auto it = prioritized_controllers_.begin(); it != prioritized_controllers_.end(); ++it) {
+    if (it->id == id) {
+      prioritized_controllers_.erase(it);
+      break;
+    }
+  }
+  if (debug_) {
+    ACE_DEBUG((LM_DEBUG, "(%P|%t) ControllerSelector::forget: \"%C\"\n", id.c_str()));
+  }
+  return true;
 }
 
 void ControllerSelector::timer_fired(Timer<NewController>& timer)
@@ -88,9 +105,12 @@ void ControllerSelector::timer_fired(Timer<NewController>& timer)
   }
 
   if (all_controllers_.find(mc_id) == all_controllers_.end()) {
-    ACE_ERROR((LM_ERROR, "(%P|%t) ERROR: ControllerSelector::timed_event(NewController): Controller \"%C\" not found!\n",
-               mc_id.c_str()));
-    return;
+    // Forgotten since its heartbeat started this timer: another available controller may still be
+    // selected
+    if (debug_) {
+      ACE_DEBUG((LM_DEBUG, "(%P|%t) ControllerSelector::timed_event(NewController): \"%C\" no longer known\n",
+        mc_id.c_str()));
+    }
   }
 
   // Select the highest priority controller from the list of available controllers.

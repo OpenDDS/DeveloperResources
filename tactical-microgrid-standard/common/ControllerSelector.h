@@ -111,6 +111,18 @@ public:
   void got_heartbeat(const tms::Heartbeat& hb);
   void got_device_info(const tms::DeviceInfo& di);
 
+  /**
+   * Stop tracking a controller, as if its DeviceInfo had never been received: it leaves the list of
+   * controllers and the priority order, and its heartbeats are ignored until a DeviceInfo from it
+   * comes again. The selected controller is never forgotten. Returns false, changing nothing, for the
+   * selected controller or one that is not known.
+   *
+   * Controllers are otherwise kept for the life of the selector, so a device that bounds how many it
+   * tracks (against a participant announcing new controllers without end) can make room this way,
+   * e.g. by forgetting the one that has gone longest without a heartbeat.
+   */
+  bool forget(const tms::Identity& id);
+
   tms::Identity selected() const
   {
     Guard g(lock_);
