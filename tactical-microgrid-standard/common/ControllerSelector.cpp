@@ -51,12 +51,11 @@ void ControllerSelector::got_heartbeat(const tms::Heartbeat& hb)
       }
     } else if (is_selected(hb.deviceId())) {
       cancel<LostController>();
-      if (this->get_timer<MissedHeartbeat>()->active()) {
-        reschedule<MissedHeartbeat>();
-      } else {
-        // MissedHeartbeat was triggered, so we need to schedule it again.
-        schedule_once(MissedHeartbeat{}, heartbeat_deadline);
-      }
+      // The next deadline is a full heartbeat_deadline from this heartbeat. (reschedule() would keep
+      // the delay select() gave the timer: short of the deadline by the age of the heartbeat the
+      // controller was selected on.)
+      cancel<MissedHeartbeat>();
+      schedule_once(MissedHeartbeat{}, heartbeat_deadline);
     }
   } else if (debug_) {
     ACE_DEBUG((LM_DEBUG, "(%P|%t) ControllerSelector::got_heartbeat: from unknown \"%C\"\n",
@@ -72,6 +71,7 @@ void ControllerSelector::got_device_info(const tms::DeviceInfo& di)
   // TODO: Are these supposed to be removed somehow?
   if (di.role() == tms::DeviceRole::ROLE_MICROGRID_CONTROLLER &&
       !all_controllers_.count(di.deviceId())) {
+    // No heartbeat from it yet: not available until one comes (see available())
     all_controllers_[di.deviceId()] = TimePoint::min();
     prioritized_controllers_.insert(PrioritizedController(di));
   }
@@ -114,11 +114,13 @@ void ControllerSelector::timer_fired(Timer<MissedHeartbeat>& timer)
   }
   schedule_once(LostController{}, lost_active_controller_delay);
 
-  // Start a No MC timer if the device has missed heartbeats from all MCs
+  // Start a No MC timer if the device has missed heartbeats from all MCs: from every other one, as
+  // the selected one has just missed its deadline (whatever the age of its last heartbeat reads now)
   const TimePoint now = Clock::now();
   bool no_avail_mc = true;
   for (const auto& pair : all_controllers_) {
-    if (now - pair.second < heartbeat_deadline) {
+    Sec age(0);
+    if (pair.first != selected_ && available(pair.second, now, age)) {
       no_avail_mc = false;
       break;
     }
@@ -164,20 +166,36 @@ bool ControllerSelector::select_controller()
   for (auto it = prioritized_controllers_.begin(); it != prioritized_controllers_.end(); ++it) {
     auto mc_info = all_controllers_.find(it->id);
     const auto& id = mc_info->first;
-    const auto last_hb = now - mc_info->second;
     // TMS spec doesn't specify this. But it should make sure the controller is still available
     // i.e., last heartbeat received within 3 seconds.
-    if (last_hb < heartbeat_deadline) {
-      select(mc_info->first, std::chrono::duration_cast<Sec>(last_hb));
+    Sec last_hb(0);
+    if (available(mc_info->second, now, last_hb)) {
+      select(mc_info->first, last_hb);
       break;
     } else if (debug_) {
-      std::ostringstream oss;
-      oss << std::chrono::duration_cast<Sec>(last_hb - heartbeat_deadline).count();
-      ACE_DEBUG((LM_DEBUG, "(%P|%t) ControllerSelector::select_controller: \"%C\" missed heatbeat by %Cs\n",
-        id.c_str(), oss.str().c_str()));
+      if (mc_info->second == TimePoint::min()) {
+        ACE_DEBUG((LM_DEBUG, "(%P|%t) ControllerSelector::select_controller: \"%C\" has sent no heartbeat\n",
+          id.c_str()));
+      } else {
+        std::ostringstream oss;
+        oss << (last_hb - heartbeat_deadline).count();
+        ACE_DEBUG((LM_DEBUG, "(%P|%t) ControllerSelector::select_controller: \"%C\" missed heatbeat by %Cs\n",
+          id.c_str(), oss.str().c_str()));
+      }
     }
   }
   return false;
+}
+
+bool ControllerSelector::available(TimePoint last_hb, TimePoint now, Sec& age)
+{
+  // A controller known only from its DeviceInfo has never been heard (and now - TimePoint::min()
+  // would overflow, to an age that looks recent)
+  if (last_hb == TimePoint::min()) {
+    return false;
+  }
+  age = std::chrono::duration_cast<Sec>(now - last_hb);
+  return age < heartbeat_deadline;
 }
 
 void ControllerSelector::select(const tms::Identity& id, Sec last_hb)
