@@ -51,12 +51,11 @@ void ControllerSelector::got_heartbeat(const tms::Heartbeat& hb)
       }
     } else if (is_selected(hb.deviceId())) {
       cancel<LostController>();
-      if (this->get_timer<MissedHeartbeat>()->active()) {
-        reschedule<MissedHeartbeat>();
-      } else {
-        // MissedHeartbeat was triggered, so we need to schedule it again.
-        schedule_once(MissedHeartbeat{}, heartbeat_deadline);
-      }
+      // The next deadline is a full heartbeat_deadline from this heartbeat. (reschedule() would keep
+      // the delay select() gave the timer: short of the deadline by the age of the heartbeat the
+      // controller was selected on.)
+      cancel<MissedHeartbeat>();
+      schedule_once(MissedHeartbeat{}, heartbeat_deadline);
     }
   } else if (debug_) {
     ACE_DEBUG((LM_DEBUG, "(%P|%t) ControllerSelector::got_heartbeat: from unknown \"%C\"\n",
@@ -115,12 +114,13 @@ void ControllerSelector::timer_fired(Timer<MissedHeartbeat>& timer)
   }
   schedule_once(LostController{}, lost_active_controller_delay);
 
-  // Start a No MC timer if the device has missed heartbeats from all MCs
+  // Start a No MC timer if the device has missed heartbeats from all MCs: from every other one, as
+  // the selected one has just missed its deadline (whatever the age of its last heartbeat reads now)
   const TimePoint now = Clock::now();
   bool no_avail_mc = true;
   for (const auto& pair : all_controllers_) {
     Sec age(0);
-    if (available(pair.second, now, age)) {
+    if (pair.first != selected_ && available(pair.second, now, age)) {
       no_avail_mc = false;
       break;
     }
